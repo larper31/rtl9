@@ -1,0 +1,40 @@
+#!/bin/rc
+if(! ~ $#* 1){
+    echo 'usage: rc install.rc SSID'
+    exit usage
+}
+if(! ~ $#sysname 1 || ~ $sysname ''){
+    echo 'missing sysname'
+    exit sysname
+}
+base=/cfg/$sysname
+dir=$base/rtl9
+hook=$base/termrc
+mkdir -p $base || exit mkdir
+if(! test -d $dir)
+    mkdir $dir || exit mkdir
+chmod 700 $dir || exit permissions
+if(test -f $dir/enabled){
+    echo 'rtl9 already enabled'
+    exit enabled
+}
+cp rtl9 $dir/rtl9 || exit copy
+chmod 700 $dir/rtl9 || exit permissions
+cp boot.rc $dir/boot.rc || exit copy
+if(test -f $dir/wifi.pmk){
+    echo 'Existing profile. Move it aside before configuring a new network.'
+    exit profile
+}
+$dir/rtl9 -save $dir/wifi.pmk wpa2 $1 || exit setup
+if(! test -r $dir/wifi.pmk)
+    exit profile
+if(test -f $hook && ! test -r $hook)
+    exit permissions
+if(! test -f $hook || ! grep -s 'rtl9/boot[.]rc' $hook){
+    if(test -f $hook && ! test -f $base/termrc.before-rtl9)
+        cp $hook $base/termrc.before-rtl9 || exit backup
+    echo >>$hook || exit hook
+    echo 'if(test -f /cfg/$sysname/rtl9/enabled){ rc /cfg/$sysname/rtl9/boot.rc </dev/null >/dev/null >[2=1] & }' >>$hook || exit hook
+}
+echo yes >$dir/enabled || exit enable
+echo 'rtl9 enabled for next boot. Log:' $dir/last.log

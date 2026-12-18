@@ -1,0 +1,7 @@
+#!/bin/rc
+dir=/cfg/$sysname/rtl9
+while(test -f $dir/enabled && test -r $dir/wifi.pmk){
+    date >$dir/last.log
+    $dir/rtl9 -route auto $dir/wifi.pmk >>$dir/last.log >[2=1]
+    sleep 10
+}

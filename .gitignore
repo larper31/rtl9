@@ -1,0 +1,7 @@
+/rtl9
+/SHA256SUMS
+*.pmk
+*.log
+*.tar
+*.sha256
+.env
