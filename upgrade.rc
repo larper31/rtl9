@@ -1,0 +1,28 @@
+#!/bin/rc
+# Keep the v0.5.1 profile, supervisor and termrc. Swap executables on one fs.
+if(! ~ $#sysname 1 || ~ $sysname ''){
+    echo 'missing sysname'
+    exit sysname
+}
+dir=/cfg/$sysname/rtl9
+if(! test -f $dir/rtl9 || ! test -r $dir/wifi.pmk || ! test -f $dir/enabled){
+    echo 'Expected an enabled rtl9 installation. Run as the original boot user.'
+    exit installation
+}
+if(test -e $dir/rtl9.v051 || test -e $dir/rtl9.new){
+    echo 'Backup or staged file already exists. No changes.'
+    exit backup
+}
+if(! test -s ./rtl9){
+    echo 'Run from the extracted 0.5.2 directory.'
+    exit binary
+}
+cp ./rtl9 $dir/rtl9.new || exit copy
+chmod 700 $dir/rtl9.new || exit permissions
+cmp ./rtl9 $dir/rtl9.new || exit verify
+mv $dir/rtl9 $dir/rtl9.v051 || exit backup
+if(! mv $dir/rtl9.new $dir/rtl9){
+    mv $dir/rtl9.v051 $dir/rtl9
+    exit swap
+}
+echo 'rtl9 0.5.2 installed. Reboot to use it. Profile unchanged.'

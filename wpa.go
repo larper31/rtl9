@@ -325,7 +325,7 @@ func (d *radio) negotiate(a network, master, sn []byte) {
 					}
 					g, ok := decodeGroup(key[16:32], p, a.rsn, true)
 					if !ok {
-						fail("RSN or GTK mismatch")
+						apFail("RSN or GTK mismatch")
 					}
 					d.log("WPA2 verified M3, sending M4")
 					d.transmit(d.ap, t, eapReply(key, p, 0x030a, nil, nil))
@@ -337,7 +337,7 @@ func (d *radio) negotiate(a network, master, sn []byte) {
 		})
 	}
 	if d.sec == nil {
-		fail("handshake timeout, check WPA2-PSK/CCMP and passphrase")
+		apFail("handshake timeout, check WPA2-PSK/CCMP and passphrase")
 	}
 	fmt.Println("WPA2 handshake completed")
 }

@@ -169,7 +169,7 @@ func TestDiscoverBeacon(t *testing.T) {
 	b = append(b, make([]byte, 128-len(b))...)
 	b = append(b, rxPacket(f, 3)...)
 	d.ready <- transfer{buf: b, at: time.Now().Add(time.Hour)}
-	a := d.discover(6, "lab", "02:00:00:00:00:00")
+	a := d.discover(6, "lab", "02:00:00:00:00:00")[0]
 	if !compatible(a.rsn) || !a.privacy || a.ch != 6 || d.stats.beacons != 2 || d.stats.offChannel != 1 {
 		t.Fatal(a, d.stats)
 	}
@@ -213,13 +213,13 @@ func TestSingleTransfer88E(t *testing.T) {
 func TestOffChannelListing(t *testing.T) {
 	seen := make(scanResults)
 	a := network{ch: 1, id: mac{2}, ssid: "lab"}
-	seen.record(a, 2)
+	seen.record(a, 2, 0)
 	if seen[a.id].onChannel || seen[a.id].ch != 1 {
 		t.Fatal(seen)
 	}
-	seen.record(a, 1)
+	seen.record(a, 1, 0)
 	a.ch = 5
-	seen.record(a, 3)
+	seen.record(a, 3, 0)
 	if len(seen) != 1 || !seen[a.id].onChannel || seen[a.id].ch != 1 {
 		t.Fatal(seen)
 	}

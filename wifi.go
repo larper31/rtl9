@@ -79,18 +79,25 @@ func beacon(f []byte, ch int) (network, bool) {
 type observation struct {
 	network
 	onChannel bool
+	samples   [15]int
+	n         int
 }
 
 type scanResults map[mac]observation
 
 // A beacon can reach USB after a retune. Use its advertised channel for
 // listing only. Prefer a direct observation and never join off-channel.
-func (seen scanResults) record(a network, tuned int) {
+func (seen scanResults) record(a network, tuned, dbm int) {
 	prev, known := seen[a.id]
 	on := a.ch == tuned
 	if !known || on && !prev.onChannel {
-		seen[a.id] = observation{a, on}
+		prev = observation{network: a, onChannel: on}
 	}
+	if on && a.ch == prev.ch && a.ssid == prev.ssid && dbm < 0 && prev.n < len(prev.samples) {
+		prev.samples[prev.n] = dbm
+		prev.n++
+	}
+	seen[a.id] = prev
 }
 
 func (seen scanResults) print() {
@@ -116,11 +123,11 @@ func (seen scanResults) print() {
 		if !a.onChannel {
 			note = "  (off-channel)"
 		}
-		fmt.Printf("%2d  %s  %-9s  %q%s\n", a.ch, a.id, sec, a.ssid, note)
+		fmt.Printf("%2d  %s  %-9s  %q%s  %s\n", a.ch, a.id, sec, a.ssid, note, a.signal())
 	}
 }
 
-func (d *radio) discover(wanted int, ssid string, bssid string) network {
+func (d *radio) discover(wanted int, ssid string, bssid string) []observation {
 	d.stage = "passive scan"
 	seen := make(scanResults)
 	defer seen.print()
@@ -131,7 +138,7 @@ func (d *radio) discover(wanted int, ssid string, bssid string) network {
 		d.trace = &log
 		defer func() { d.trace = nil; log.WriteTo(os.Stderr) }()
 	}
-	var match network
+	var matched bool
 	var bytes, beacons, desc, timeouts, rejected, offChannel int
 	for ch := 1; ch <= 13; ch++ {
 		if ssid != "" && ch > 11 {
@@ -171,16 +178,16 @@ func (d *radio) discover(wanted int, ssid string, bssid string) network {
 						d.log("ch=%d beacon advertises ch=%d", ch, a.ch)
 					}
 					if wanted == 0 && ssid == "" {
-						seen.record(a, ch)
+						seen.record(a, ch, d.beaconDBM)
 					}
 					return
 				}
-				seen.record(a, ch)
-				if matchesAP(a, ssid, bssid) {
-					match = a
+				seen.record(a, ch, d.beaconDBM)
+				if bssid != "" && matchesAP(a, ssid, bssid) {
+					matched = true
 				}
 			})
-			if match.ch != 0 {
+			if matched {
 				break
 			}
 		}
@@ -194,8 +201,8 @@ func (d *radio) discover(wanted int, ssid string, bssid string) network {
 			d.log("ch=%d HW CCK_OK=%d CCK_FAIL=%d OFDM_OK=%d OFDM_FAIL=%d FULL_DROP=%d", ch, after[0], after[1], after[2], after[3], after[4])
 			d.dumpDMA()
 		}
-		if match.ch != 0 {
-			return match
+		if matched {
+			break
 		}
 		bytes += s.bytes
 		desc += s.desc
@@ -205,12 +212,16 @@ func (d *radio) discover(wanted int, ssid string, bssid string) network {
 		offChannel += s.offChannel
 	}
 	if ssid != "" {
-		fail("no beacon matching SSID and BSSID (bytes=%d desc=%d beacons=%d, try -v)", bytes, desc, beacons)
+		list := seen.ranked(ssid, bssid)
+		if len(list) > 0 {
+			return list
+		}
+		fail("no compatible AP matching selection (bytes=%d desc=%d beacons=%d, try -v)", bytes, desc, beacons)
 	}
 	if len(seen) == 0 {
 		fail("no usable beacons (bytes=%d timeout=%d desc=%d beacons=%d rejected=%d offchan=%d, try -v)", bytes, timeouts, desc, beacons, rejected, offChannel)
 	}
-	return match
+	return nil
 }
 func descriptor(f []byte, packet int) []byte {
 	// A padding unit prevents exact multiples of the USB max packet size.
@@ -278,7 +289,7 @@ func (d *radio) exchange(t, reply byte, body []byte) {
 					ix = 28
 				}
 				if rc := le.Uint16(f[ix:]); rc != 0 {
-					fail("AP rejected request, status %d", rc)
+					apFail("AP rejected request, status %d", rc)
 				}
 				d.log("%s reply status=0", d.stage)
 				ok = true
@@ -288,7 +299,7 @@ func (d *radio) exchange(t, reply byte, body []byte) {
 			}
 		}
 	}
-	fail("no response from AP")
+	apFail("no response from AP")
 }
 func (d *radio) join(a network) {
 	if !hasCCK(a.rates) {
@@ -338,9 +349,9 @@ func (d *radio) payload(f []byte, fn func(mac, uint16, []byte)) {
 	}
 	if (f[0] == 0xa0 || f[0] == 0xc0) && d.fromAP(f) {
 		if len(f) >= 26 && f[1]&64 == 0 {
-			fail("AP disconnected fc=%02x reason=%d", f[0], le.Uint16(f[24:]))
+			apFail("AP disconnected fc=%02x reason=%d", f[0], le.Uint16(f[24:]))
 		}
-		fail("AP disconnected")
+		apFail("AP disconnected")
 	}
 	if f[0] != 8 && f[0] != 0x88 || f[1]&0x87 != 2 || f[22]&15 != 0 {
 		return

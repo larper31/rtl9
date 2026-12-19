@@ -281,6 +281,7 @@ func (d *radio) start() {
 	d.setup(0x40, 5, 0x614, d.self[4:])
 	d.enableRX()
 	d.stage = "RF channel readback"
+	d.cckHighPower = d.rd(0x824, 4)&0x200 != 0
 	channel := d.readRF(0x18)
 	if d.debug {
 		d.log("RF AC=%05x CHNLBW=%05x XTAL=%02x", d.readRF(0), channel, xt)

@@ -175,6 +175,9 @@ func (d *radio) dhcp() lease {
 						if want == 5 && (l.addr != o.addr || l.server != o.server) {
 							return
 						}
+						if want == 5 && !o.dns.valid() {
+							o.dns = l.dns
+						}
 						d.log("DHCP received type=%d", t)
 						l = o
 						found = true
@@ -183,11 +186,11 @@ func (d *radio) dhcp() lease {
 			}
 		}
 		if !found {
-			fail("no DHCP message type %d", want)
+			apFail("no DHCP message type %d", want)
 		}
 	}
 	if l.mask == 0 || uint32(^l.mask)&(uint32(^l.mask)+1) != 0 || !l.gw.valid() || l.gw&l.mask != l.addr&l.mask || l.gw == l.addr || l.seconds < 10 {
-		fail("invalid or incomplete DHCP lease")
+		apFail("invalid or incomplete DHCP lease")
 	}
 	return l
 }
@@ -201,19 +204,6 @@ func arp(op byte, self mac, src ip, dst mac, target ip) []byte {
 	return b
 }
 
-// Follow 9front ip/ipconfig after changing interface addresses. The
-// connection server may have cached an IPv6-only configuration.
-func (d *radio) refreshCS() {
-	f, err := os.OpenFile("/net/cs", os.O_WRONLY, 0)
-	if err == nil {
-		_, err = f.Write([]byte("refresh"))
-		f.Close()
-	}
-	if err != nil {
-		d.log("cs refresh: %v", err)
-	}
-}
-
 func (d *radio) bridge(l lease, route bool) {
 	d.stage = "9front ipifc"
 	ctl, e := os.OpenFile("/net/ipifc/clone", os.O_RDWR, 0)
@@ -225,24 +215,27 @@ func (d *radio) bridge(l lease, route bool) {
 	idx, e := strconv.Atoi(strings.TrimSpace(string(name[:n])))
 	check(e)
 	write(ctl, []byte("bind pkt"))
-	defer d.refreshCS()
+	defer refreshNet(route)
 	defer ctl.Write([]byte("unbind"))
 	write(ctl, []byte(fmt.Sprintf("add %s %s %s 1500", l.addr, l.mask, l.addr&l.mask)))
 	dev := fmt.Sprintf("/net/ipifc/%d/data", idx)
 	fd, e := os.OpenFile(dev, os.O_RDWR, 0)
 	check(e)
 	defer fd.Close()
+	var guard *routeGuard
+	dns := dnsState{path: "/net/ndb"}
+	var retry time.Time
 	if route {
-		r, e := os.OpenFile("/net/iproute", os.O_WRONLY, 0)
-		check(e)
-		defer r.Close()
-		// 9front interprets five fields differently for add and del.
-		// Supply both source fields so the interface is explicit in both.
-		path := fmt.Sprintf("0.0.0.0 0.0.0.0 %s %d 0.0.0.0 0.0.0.0", l.gw, idx)
-		write(r, []byte("add "+path))
-		defer r.Write([]byte("del " + path))
+		guard = newRouteGuard(l.gw, idx)
+		defer guard.close()
+		defer dns.close()
+		guard.poll(time.Now())
+		if guard.active {
+			dns.apply(l)
+		}
+		retry = time.Now().Add(5 * time.Second)
 	}
-	d.refreshCS()
+	go refreshNet(route)
 	fmt.Printf("ipifc %d  IP %s  gateway %s  DNS %s  lease %ds\n", idx, l.addr, l.gw, l.dns, l.seconds)
 	fmt.Printf("Keep rtl9 running. Test in another window: ip/ping %s\n", l.gw)
 	d.log("IPv4 default route requested=%t", route)
@@ -278,7 +271,7 @@ func (d *radio) bridge(l lease, route bool) {
 		}
 		if !txIP {
 			txIP = true
-			d.log("IPv4 first packet from ipifc proto=%d len=%d", p[9], len(p))
+			fmt.Printf("IPv4 first packet from ipifc proto=%d len=%d\n", p[9], len(p))
 		}
 		target := get(p[16:])
 		if target == 0xffffffff || target == l.addr|^l.mask {
@@ -305,7 +298,7 @@ func (d *radio) bridge(l lease, route bool) {
 			d.transmit(broadcast, 0x806, arp(1, d.self, l.addr, mac{}, target))
 			if !txARP {
 				txARP = true
-				d.log("ARP first request sent")
+				fmt.Printf("ARP first request sent\n")
 			}
 			last[target] = time.Now()
 		}
@@ -322,6 +315,13 @@ func (d *radio) bridge(l lease, route bool) {
 					fail("DHCP configuration changed")
 				}
 				l.seconds, l.server, l.t1, l.t2 = o.seconds, o.server, o.t1, o.t2
+				if o.dns.valid() && o.dns != l.dns {
+					l.dns = o.dns
+					if route && guard.active {
+						dns.apply(l)
+						go refreshNet(true)
+					}
+				}
 				next, t2, end = deadlines(now, l)
 				renewing = false
 				fmt.Printf("DHCP renewed %ds\n", l.seconds)
@@ -332,7 +332,7 @@ func (d *radio) bridge(l lease, route bool) {
 			write(fd, p)
 			if !rxIP {
 				rxIP = true
-				d.log("IPv4 first packet to ipifc proto=%d len=%d", p[9], len(p))
+				fmt.Printf("IPv4 first packet to ipifc proto=%d len=%d\n", p[9], len(p))
 			}
 		}
 		if t != 0x806 || len(p) < 28 || be.Uint32(p) != 0x00010800 || be.Uint16(p[4:]) != 0x0604 || get(p[24:]) != l.addr || mac(p[8:14]) != src || src[0]&1 != 0 {
@@ -351,7 +351,7 @@ func (d *radio) bridge(l lease, route bool) {
 			}
 			if !rxARP {
 				rxARP = true
-				d.log("ARP first reply received")
+				fmt.Printf("ARP first reply received\n")
 			}
 			cache[who] = src
 			for _, p := range pending[who] {
@@ -406,6 +406,18 @@ func (d *radio) bridge(l lease, route bool) {
 				d.payload(f, input)
 			})
 		case <-tick.C:
+			if route {
+				now := time.Now()
+				wasActive := guard.active
+				installed := guard.poll(now)
+				if installed || (!wasActive && guard.active) || (!retry.IsZero() && !now.Before(retry)) {
+					if guard.active {
+						dns.apply(l)
+					}
+					retry = time.Time{}
+					go refreshNet(true)
+				}
+			}
 		}
 	}
 }

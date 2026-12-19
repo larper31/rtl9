@@ -94,6 +94,8 @@ type radio struct {
 	configuration    byte
 	sec              *session
 	channelBase      uint32
+	cckHighPower     bool
+	beaconDBM        int // current RX callback only
 	root             string
 	ctrl             io.ReadWriter
 	rx               endpoint

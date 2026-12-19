@@ -11,7 +11,7 @@ import (
 func run(d *radio) {
 	id := flag.String("d", "", "USB address from /dev/usbevent")
 	ch := flag.Int("c", 0, "channel for scan or join")
-	route := flag.Bool("route", false, "set default IPv4 route during session (offline host only)")
+	route := flag.Bool("route", false, "set IPv4 default and supply DHCP DNS if /net/ndb is empty (offline host only)")
 	flag.BoolVar(&d.debug, "v", false, "log USB, RF, RX descriptors and per-channel counters to stderr")
 	save := flag.String("save", "", "create private WPA2 profile after DHCP and exit")
 	flag.Parse()
@@ -40,6 +40,7 @@ func run(d *radio) {
 	if !valid || (*save != "" && (mode != "wpa2" || *route)) {
 		fail("rtl9 [-v] [-d N] [-c CH] [probe | scan] or rtl9 [-v] [-d N] [-route] -c CH {wpa2|open} SSID BSSID or rtl9 -save FILE -c CH wpa2 SSID [BSSID] or rtl9 [-route] auto FILE")
 	}
+	fmt.Printf("rtl9 0.5.2 route=%t\n", *route)
 	d.root = locate(*id)
 	ctl, e := os.OpenFile(d.root+".0/data", os.O_RDWR, 0)
 	check(e)
@@ -85,32 +86,36 @@ func run(d *radio) {
 	d.start()
 	stop := d.startReader(d.in)
 	defer stop()
-	a := d.discover(*ch, ssid, bssid)
+	list := d.discover(*ch, ssid, bssid)
 	if mode == "scan" {
 		return
 	}
+	first := list[0].network
 	if mode == "wpa2" {
-		if !a.privacy || !compatible(a.rsn) {
+		if !first.privacy || !compatible(first.rsn) {
 			fail("requires WPA2 PSK, CCMP group and pairwise, no mandatory PMF")
 		}
 		if master == nil {
 			p := password()
-			master = pmk(p, a.ssid)
+			master = pmk(p, ssid)
 			clear(p)
 			defer clear(master)
 		}
-	} else if a.privacy {
+	} else if first.privacy {
 		fail("protected AP refused in open mode")
 	}
-	d.stats = rxStats{}
-	d.since = time.Now()
+	defer d.clearSession()
 	defer func() { d.log("%s %s", d.stage, d.stats) }()
-	d.join(a)
-	if mode == "wpa2" {
-		d.handshake(a, master)
-		defer d.sec.erase()
-	}
-	l := d.dhcp()
+	a, l := connectBest(list, func(ap network) (lease, error) {
+		d.stage = "retune"
+		d.wr(0x522, 1, 0xff)
+		d.mod(0x102, 1, 3, 0)
+		d.tune(ap.ch)
+		d.stats = rxStats{}
+		d.since = time.Now()
+		return d.attempt(ap, master)
+	})
+	clear(master)
 	if *save != "" {
 		d.stage = "save profile"
 		saveProfile(*save, a, d.sec.master)

@@ -209,6 +209,10 @@ func (d *radio) frames(b []byte, fn func([]byte)) {
 					s.mgmt++
 					if f[0] == 0x80 {
 						s.beacons++
+						d.beaconDBM = 0
+						if w&(1<<26) != 0 {
+							d.beaconDBM = beaconPower(b[12]&0x3f, b[24:24+info], d.cckHighPower)
+						}
 					}
 				case 8:
 					s.data++
